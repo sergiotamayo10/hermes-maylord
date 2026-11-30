@@ -80,6 +80,10 @@ RUN git clone --depth 1 --branch "${HERMES_REF}" \
 # on purpose, so a Hermes upgrade has to re-check each one.
 #   modal-sandbox-revive: Modal sandboxes live 6h (TERMINAL_MODAL_SANDBOX_LIFETIME)
 #   instead of 1h, and a dead sandbox is replaced instead of failing every command.
+#   modal-media-delivery: MEDIA:<path> files the agent writes in its Modal sandbox
+#   reach the chat. Delivery finds the sandbox by the chat's session key (it ran
+#   outside the turn's context and looked under "default"), and Modal's home is
+#   /root, so /root/... artifacts pass while ~/.hermes and ~/.ssh stay denied.
 COPY patches/ /app/patches/
 RUN for p in /app/patches/*.patch; do \
         git -C /opt/hermes/repo apply --check "$p" && git -C /opt/hermes/repo apply "$p" || exit 1; \

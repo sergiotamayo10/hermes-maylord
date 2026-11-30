@@ -1,0 +1,155 @@
+diff --git a/gateway/media_fetch.py b/gateway/media_fetch.py
+index 8868181f..adab4480 100644
+--- a/gateway/media_fetch.py
++++ b/gateway/media_fetch.py
+@@ -5,8 +5,13 @@ is ssh / daytona / vercel (any backend that reports its ``_remote_home``), the a
+ on another filesystem, so the tag was silently dropped. This module pulls the file through the
+ active environment's ``fetch_file`` into the document cache (already an allowlisted delivery root)
+ and hands back the host copy. Backends without a known remote home (docker outside its mounts,
+-modal, singularity) still get the conservative any-component denylist, so a ``/root/...`` artifact
+-there is not fetched — set ``_remote_home`` on the environment to opt in.
++singularity) still get the conservative any-component denylist, so a ``/root/...`` artifact
++there is not fetched — set ``_remote_home`` on the environment to opt in. Modal sandboxes run as
++root with home ``/root`` (``ModalEnvironment`` cwd), so they are treated as home ``/root``.
++
++The sandbox is looked up by the delivering adapter's ``session_key`` first: delivery runs after the
++turn's session context is gone, so the context lookup resolves to ``"default"`` and misses the
++``session:<key>`` sandbox the turn actually used.
+ 
+ The remote path is screened against the same denylist as local deliveries BEFORE any bytes move,
+ and again after ``readlink -f`` (fail closed when it cannot resolve) — a remote fetch must never
+@@ -37,7 +42,12 @@ _FETCH_MAX_BYTES = 50 * 1024 * 1024
+ _DENIED_PREFIXES = tuple(PurePosixPath(p) for p in _MEDIA_DELIVERY_DENIED_PREFIXES)
+ # Credential dirs under the sandbox home plus the Hermes stores, which live at ``~/.hermes`` there.
+ _DENIED_HOME_RELATIVE = tuple(PurePosixPath(s) for s in _MEDIA_DELIVERY_DENIED_HOME_SUBPATHS) + tuple(
+-    PurePosixPath(".hermes", *PurePosixPath(rel.replace(os.sep, "/")).parts) for rel in _ROOT_CREDENTIAL_PATHS)
++    PurePosixPath(".hermes", *PurePosixPath(rel.replace(os.sep, "/")).parts) for rel in _ROOT_CREDENTIAL_PATHS) + (
++    # The whole sandbox ``~/.hermes``: terminal.credential_files syncs tokens there (any name).
++    PurePosixPath(".hermes"),)
++
++# Backends that run as root without reporting ``_remote_home``.
++_ROOT_HOME_BACKENDS = frozenset({"ModalEnvironment"})
+ 
+ 
+ def remote_path_is_denied(path: str, remote_home: Optional[str]) -> bool:
+@@ -62,33 +72,48 @@ def remote_path_is_denied(path: str, remote_home: Optional[str]) -> bool:
+                for rel in _DENIED_HOME_RELATIVE for i in range(len(parts) - len(rel.parts) + 1))
+ 
+ 
++def _remote_backend_active() -> bool:
++    from agent.prompt_builder import _REMOTE_TERMINAL_BACKENDS, _plugin_backend_is_remote
++    from gateway.platforms.base import _tenv
++    backend = _tenv("TERMINAL_ENV", "local").strip().lower()
++    return backend in _REMOTE_TERMINAL_BACKENDS or _plugin_backend_is_remote(backend)
++
++
++def _session_remote_env(session_key: str):
++    """The sandbox the delivering session's turn registered (``session:<key>``), or None."""
++    if not session_key or not _remote_backend_active():
++        return None
++    from tools.terminal_tool import _active_environments, _env_lock, _qualify_task_key
++    key = _qualify_task_key(f"session:{session_key}")
++    with _env_lock:
++        return _active_environments.get(key)
++
++
+ def _active_remote_env():
+     """The live remote BaseEnvironment for the current session, or None (local backend / no env yet).
+     Keyed by the session id the turn registered its sandbox under (falls back to the session key)."""
+-    from agent.prompt_builder import _REMOTE_TERMINAL_BACKENDS, _plugin_backend_is_remote
+-    from gateway.platforms.base import _tenv
+     from gateway.session_context import get_session_env
+     from tools.terminal_tool_lifecycle import get_active_env
+-    backend = _tenv("TERMINAL_ENV", "local").strip().lower()
+-    if backend not in _REMOTE_TERMINAL_BACKENDS and not _plugin_backend_is_remote(backend):
++    if not _remote_backend_active():
+         return None
+     return get_active_env(get_session_env("HERMES_SESSION_ID") or get_session_env("HERMES_SESSION_KEY") or "default")
+ 
+ 
+-def fetch_remote_media(path: str) -> Optional[str]:
++def fetch_remote_media(path: str, session_key: str = "") -> Optional[str]:
+     """Host path of a validated copy of sandbox file ``path``, or None (never raises). Only fires
+     when a remote backend is active; the caller has already failed local validation."""
+     from gateway.media_policy import media_delivery_strict
+     if media_delivery_strict():
+         return None
+-    env = _active_remote_env()
++    env = _session_remote_env(session_key) or _active_remote_env()
+     if env is None:
+         return None
+     from gateway.platforms.base import (
+         DOCUMENT_CACHE_DIR, _log_safe_path, _normalize_media_tag_path, validate_media_delivery_path)
+     from tools.environments.base import FileFetchError
+ 
+-    remote_home = getattr(env, "_remote_home", None)
++    remote_home = getattr(env, "_remote_home", None) or (
++        "/root" if type(env).__name__ in _ROOT_HOME_BACKENDS else None)
+     candidate = posixpath.normpath(_normalize_media_tag_path(str(path)) or "")
+     if candidate == "~" or candidate.startswith("~/"):
+         if not remote_home:
+diff --git a/gateway/platforms/base.py b/gateway/platforms/base.py
+index 651743e8..636d69d9 100644
+--- a/gateway/platforms/base.py
++++ b/gateway/platforms/base.py
+@@ -1221,7 +1221,7 @@ def _validated_delivery_path(raw_path, session_key: str, label: str,
+     safe_path = validate_media_delivery_path(raw, session_key=session_key)
+     if not safe_path:
+         from gateway.media_fetch import fetch_remote_media
+-        safe_path = fetch_remote_media(raw)
++        safe_path = fetch_remote_media(raw, session_key=session_key)
+     if not safe_path:
+         # Say WHY: a path that does not exist on the host is the common case (a model hallucinated or
+         # a sandbox path failed to translate) and is not a security rejection.
+diff --git a/tests/gateway/test_modal_media.py b/tests/gateway/test_modal_media.py
+new file mode 100644
+index 00000000..3b028ccd
+--- /dev/null
++++ b/tests/gateway/test_modal_media.py
+@@ -0,0 +1,46 @@
++"""Modal sandbox MEDIA delivery: found by the adapter's session_key, /root treated as home."""
++from pathlib import Path
++import pytest
++from gateway.platforms.base import BasePlatformAdapter
++from tools.environments.base import FileFetchError
++import tools.terminal_tool as tt
++
++KEY = "agent:main:telegram:dm:5142282312:3304"
++
++class ModalEnvironment:  # name matters: media_fetch keys the /root home on the class name
++    def __init__(self):
++        self.files = {"/root/probar/x/imagenes/piece-story.png": b"PNG",
++                      "/root/.hermes/sandbox-creds/gh_token": b"TOKEN",
++                      "/root/.ssh/id_rsa": b"KEY"}
++        self.fetched = []
++    def fetch_realpath(self, p): return p
++    def fetch_file(self, p, dest, *, max_bytes):
++        self.fetched.append(p)
++        if p not in self.files: raise FileFetchError("missing")
++        Path(dest).write_bytes(self.files[p])
++
++@pytest.fixture
++def env(monkeypatch, tmp_path):
++    e = ModalEnvironment()
++    monkeypatch.setenv("TERMINAL_ENV", "modal")
++    monkeypatch.delenv("HERMES_SESSION_KEY", raising=False)
++    monkeypatch.delenv("HERMES_SESSION_ID", raising=False)
++    monkeypatch.setitem(tt._active_environments, tt._qualify_task_key(f"session:{KEY}"), e)
++    monkeypatch.setattr("gateway.platforms.base.DOCUMENT_CACHE_DIR", tmp_path / "docs")
++    monkeypatch.setattr("gateway.platforms.base.MEDIA_DELIVERY_SAFE_ROOTS", (tmp_path / "docs",))
++    return e
++
++def test_root_artifact_delivered_by_session_key_outside_session_context(env):
++    media = [("/root/probar/x/imagenes/piece-story.png", False),
++             ("/root/.hermes/sandbox-creds/gh_token", False), ("/root/.ssh/id_rsa", False)]
++    out = BasePlatformAdapter.filter_media_delivery_paths(media, session_key=KEY)
++    assert [Path(p).read_bytes() for p, _ in out] == [b"PNG"]
++    assert env.fetched == ["/root/probar/x/imagenes/piece-story.png"]
++
++def test_other_session_key_gets_nothing(env):
++    out = BasePlatformAdapter.filter_media_delivery_paths(
++        [("/root/probar/x/imagenes/piece-story.png", False)], session_key=KEY + "9")
++    assert out == [] and env.fetched == []
++
++def test_unpatched_call_without_key_still_misses(env):
++    assert BasePlatformAdapter.filter_media_delivery_paths([("/root/probar/x/imagenes/piece-story.png", False)]) == []

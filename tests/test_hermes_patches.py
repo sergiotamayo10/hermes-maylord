@@ -29,6 +29,16 @@ class HermesPatchesTest(unittest.TestCase):
         self.assertIn("TERMINAL_MODAL_SANDBOX_LIFETIME", patch)
         self.assertIn("+        self._revive_if_dead()", patch)
 
+    def test_modal_media_delivery_patch_content(self):
+        patch = (ROOT / "patches" / "modal-media-delivery.patch").read_text(encoding="utf-8")
+        self.assertIn("+++ b/gateway/media_fetch.py", patch)
+        self.assertIn("+++ b/gateway/platforms/base.py", patch)
+        self.assertIn("+        safe_path = fetch_remote_media(raw, session_key=session_key)", patch)
+        self.assertIn('+    key = _qualify_task_key(f"session:{session_key}")', patch)
+        self.assertIn('+_ROOT_HOME_BACKENDS = frozenset({"ModalEnvironment"})', patch)
+        # Sandbox ~/.hermes holds synced credential_files (gh_token, db url, keys): never delivered.
+        self.assertIn('+    PurePosixPath(".hermes"),)', patch)
+
     @unittest.skipUnless(os.environ.get("HERMES_UPSTREAM_DIR"),
                          "set HERMES_UPSTREAM_DIR to a clean v0.22.2 checkout")
     def test_patches_apply_to_upstream(self):

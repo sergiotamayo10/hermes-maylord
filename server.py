@@ -838,8 +838,9 @@ def write_config_yaml(data: dict[str, str], *, reset_model: bool = False, preser
 
     _apply_security_defaults(merged, data)
 
-    # This image has no browser runtime. Keep upstream's explicit opt-out as
-    # the default; preserve a backend the operator configured in Hermes.
+    # The image ships agent-browser for cloud browser providers (browser.cloud_provider),
+    # but keeps upstream's explicit opt-out as the default so the Browser Use CLI mode
+    # does not hide the browser_* tools; preserve a backend the operator configured.
     merged_browser = dict(merged.get("browser") if isinstance(merged.get("browser"), dict) else {})
     merged_browser.setdefault("backend", "off")
     merged["browser"] = merged_browser

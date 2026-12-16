@@ -28,7 +28,12 @@ def tools() -> None:
     from scripts.releases.distance import NoReleaseTag, dev_version
     from scripts.write_install_stamp import write_stamp
 
-    for name in ("python", "uv", "npm", "ffmpeg", "ripgrep"):
+    # agent-browser (and the Chromium PM declares as its dependency) lets the
+    # browser_* tools run against a cloud browser provider. Hermes' readiness
+    # check never installs it at runtime, so without it every browser_* tool
+    # disappears from the agent. browser.backend stays "off" until an operator
+    # selects a provider; see server.py.
+    for name in ("python", "uv", "npm", "ffmpeg", "ripgrep", "agent-browser"):
         ensure(name, explicit=True)
     for command, package in (("python3", "python"), ("node", "node"), ("npm", "npm"),
                              ("ffmpeg", "ffmpeg"), ("rg", "ripgrep")):
@@ -238,6 +243,9 @@ if os.environ.get('HERMES_REF') == 'v0.22.2':
     run("ffmpeg", "-version", stdout=subprocess.DEVNULL)
     run("ffprobe", "-version", stdout=subprocess.DEVNULL)
     run("rg", "--version", stdout=subprocess.DEVNULL)
+    browser = installed_package("agent-browser")
+    assert browser and browser.binary and Path(browser.binary).is_file(), "agent-browser missing from the image"
+    run(browser.binary, "--version", stdout=subprocess.DEVNULL)
     shutil.rmtree("/tmp/hermes-image-check", ignore_errors=True)
 
 

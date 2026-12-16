@@ -11,6 +11,14 @@ release.
 
 ---
 
+## Unreleased
+**Hermes v0.22.2 · minor**
+
+### Improvements
+- The image now ships `agent-browser` (and the Chromium Hermes declares for it), so the `browser_*` tools can drive a cloud browser provider such as Browser Use once an operator selects one. `browser.backend` still defaults to `off`.
+
+---
+
 ## release/v0.22.2/2 — October 19, 2026
 **Hermes v0.22.2 · minor**
 

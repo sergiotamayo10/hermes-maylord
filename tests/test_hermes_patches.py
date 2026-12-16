@@ -48,5 +48,19 @@ class HermesPatchesTest(unittest.TestCase):
                 subprocess.run(["git", "-C", upstream, "apply", "--check", str(patch)], check=True)
 
 
+class BrowserRuntimeTest(unittest.TestCase):
+    def test_image_installs_and_verifies_agent_browser(self):
+        helper = (ROOT / "template_helpers" / "build_hermes_image.py").read_text(encoding="utf-8")
+        tools = helper[helper.index("def tools()"):helper.index("def dependencies()")]
+        verify = helper[helper.index("def verify()"):]
+        self.assertIn('"agent-browser"', tools)
+        self.assertIn("explicit=True", tools)
+        self.assertIn('installed_package("agent-browser")', verify)
+
+    def test_backend_stays_off_by_default(self):
+        server = (ROOT / "server.py").read_text(encoding="utf-8")
+        self.assertIn('merged_browser.setdefault("backend", "off")', server)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -114,7 +114,7 @@ index 00000000..3b028ccd
 +from tools.environments.base import FileFetchError
 +import tools.terminal_tool as tt
 +
-+KEY = "agent:main:telegram:dm:5142282312:3304"
++KEY = "agent:main:telegram:dm:1000000001:3304"
 +
 +class ModalEnvironment:  # name matters: media_fetch keys the /root home on the class name
 +    def __init__(self):
